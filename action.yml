@@ -13,6 +13,15 @@ inputs:
       "push" fails the step when the job may only pull.
     required: false
     default: ""
+  namespace:
+    description: >-
+      The registry namespace to log into (your organization's, e.g. "acme").
+      Recommended: the login then reads only that organization's connection to
+      this repository's GitHub account, so several organizations may connect
+      the same account. Empty keeps the older lookup, which refuses an account
+      connected to more than one organization.
+    required: false
+    default: ""
   docker:
     description: Run docker login for the registry when docker is installed.
     required: false
@@ -57,6 +66,7 @@ runs:
       shell: bash
       env:
         INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_NAMESPACE: ${{ inputs.namespace }}
         INPUT_DOCKER: ${{ inputs.docker }}
         INPUT_PYTHON: ${{ inputs.python }}
         INPUT_NPM: ${{ inputs.npm }}

@@ -14,7 +14,13 @@ case "$scope" in
   *) echo "::error::scope must be 'pull', 'push' or empty, got '$scope'"; exit 1 ;;
 esac
 
-if ! resp=$(orkestia_exchange "$scope" "${INPUT_EXCHANGE_URL:-}"); then
+requested_namespace="${INPUT_NAMESPACE:-}"
+if [ -n "$requested_namespace" ] && ! orkestia_valid_namespace "$requested_namespace"; then
+  echo "::error::namespace must be a registry namespace (lowercase letters, digits and dashes), got '$requested_namespace'"
+  exit 1
+fi
+
+if ! resp=$(orkestia_exchange "$scope" "${INPUT_EXCHANGE_URL:-}" "$requested_namespace"); then
   echo "::error::Orkestia registry login refused. See the message above."
   exit 1
 fi
@@ -34,6 +40,8 @@ npm_registry="https://$ORKESTIA_PACKAGES_HOST/$namespace/npm/"
 {
   echo "ORKESTIA_TOKEN=$token"
   echo "ORKESTIA_NAMESPACE=$namespace"
+  # The credential helper logs in again later in the job; it asks for the same namespace.
+  [ -n "$requested_namespace" ] && echo "ORKESTIA_REGISTRY_NAMESPACE=$namespace"
 } >>"$GITHUB_ENV"
 
 {

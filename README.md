@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: orkestia/registry-login@v1
         id: orkestia
+        with:
+          namespace: acme   # your organization's registry namespace
       - run: |
           docker build -t ${{ steps.orkestia.outputs.registry }}/api:${{ github.sha }} .
           docker push ${{ steps.orkestia.outputs.registry }}/api:${{ github.sha }}
@@ -54,6 +56,8 @@ An organization admin can replace these defaults with your own rules (by reposit
 ```
 
 `scope: push` makes the step fail when the job may only pull, instead of failing later at the push.
+
+`namespace` names the registry you log into. Set it: the login then checks only that organization's connection to this repository's GitHub account, so the same GitHub account can be connected to more than one Orkestia organization. Without it the login falls back to an older lookup that refuses an account connected to more than one organization. That fallback will be removed.
 
 ## Inputs
 
