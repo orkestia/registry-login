@@ -15,11 +15,22 @@ orkestia_need() {
   done
 }
 
-# orkestia_exchange <scope or empty> <exchange url>
+# orkestia_valid_namespace <name>: a registry namespace (lowercase, digits, inner dashes).
+orkestia_valid_namespace() {
+  [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] && [ "${#1}" -le 63 ]
+}
+
+# orkestia_exchange <scope or empty> <exchange url> [namespace]
 # Prints the exchange response (JSON with access_token, scope, namespace) on success.
+# With a namespace, the login is scoped to that namespace's organization and the
+# response must name the same namespace.
 # On refusal prints the reason to stderr and returns 1. Never prints a token on failure.
 orkestia_exchange() {
-  local scope="$1" url="${2:-$ORKESTIA_EXCHANGE_URL_DEFAULT}" oidc resp err
+  local scope="$1" url="${2:-$ORKESTIA_EXCHANGE_URL_DEFAULT}" namespace="${3:-}" oidc resp err
+  if [ -n "$namespace" ] && ! orkestia_valid_namespace "$namespace"; then
+    echo "orkestia: '$namespace' is not a registry namespace (lowercase letters, digits and dashes)." >&2
+    return 1
+  fi
   if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
     echo "orkestia: this job cannot request a GitHub identity token. Add 'permissions: id-token: write' to the workflow or the job." >&2
     return 1
@@ -38,6 +49,7 @@ orkestia_exchange() {
     --data-urlencode "subject_token=$oidc"
   )
   [ -n "$scope" ] && args+=(-d "scope=$scope")
+  [ -n "$namespace" ] && args+=(-d "namespace=$namespace")
   resp=$(curl "${args[@]}") || { echo "orkestia: the login service could not be reached." >&2; return 1; }
   if [ -z "$(jq -r '.access_token // empty' <<<"$resp" 2>/dev/null)" ]; then
     err=$(jq -r '"\(.error // "unknown_error"): \(.error_description // "no description")"' <<<"$resp" 2>/dev/null) \
@@ -50,6 +62,10 @@ orkestia_exchange() {
       and (.namespace | type == "string" and test("\\A[a-z0-9][a-z0-9-]{0,62}\\z"))
       and (.scope == "pull" or .scope == "push")' <<<"$resp" >/dev/null 2>&1; then
     echo "orkestia: unexpected response from the login service" >&2
+    return 1
+  fi
+  if [ -n "$namespace" ] && [ "$(jq -r .namespace <<<"$resp")" != "$namespace" ]; then
+    echo "orkestia: the login service answered for another namespace" >&2
     return 1
   fi
   printf '%s' "$resp"

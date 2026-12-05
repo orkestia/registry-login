@@ -17,7 +17,7 @@ case "$*" in
     echo '{"value":"github-oidc-jwt"}' ;;
   *token-exchange*)
     case "$FAKE_EXCHANGE" in
-      grant) printf '{"access_token":"orkestia.secret.token","scope":"%s","namespace":"acme","token_type":"Bearer","expires_in":3600}' "${FAKE_SCOPE:-push}" ;;
+      grant) printf '{"access_token":"orkestia.secret.token","scope":"%s","namespace":"%s","token_type":"Bearer","expires_in":3600}' "${FAKE_SCOPE:-push}" "${FAKE_NAMESPACE:-acme}" ;;
       deny) echo '{"error":"access_denied","error_description":"no trust rule admits this job"}' ;;
       bad-ns) echo '{"access_token":"a.b.c","scope":"pull","namespace":"../x"}' ;;
       bad-token) printf '{"access_token":"a.b.c\\nEVIL=1","scope":"pull","namespace":"acme"}' ;;
@@ -104,6 +104,21 @@ check "nothing exported for a bad token" "[ ! -s '$job/env' ]"
 new_job badgrant
 if run_login "${ids[@]}" FAKE_EXCHANGE=bad-scope; then bad "unknown granted scope refused"; else ok "unknown granted scope refused"; fi
 
+# 4b. A named namespace is sent, exported for the helper, and must be the one answered.
+new_job ns
+run_login "${ids[@]}" FAKE_EXCHANGE=grant INPUT_NAMESPACE=acme || true
+check "namespace=acme sent" "grep -q 'namespace=acme' '$job/curl.log'"
+check "namespace exported for the credential helper" "grep -qx 'ORKESTIA_REGISTRY_NAMESPACE=acme' '$job/env'"
+new_job ns-default
+run_login "${ids[@]}" FAKE_EXCHANGE=grant || true
+check "no namespace sent by default" "! grep -q 'namespace=' '$job/curl.log' && ! grep -q ORKESTIA_REGISTRY_NAMESPACE '$job/env'"
+new_job ns-mismatch
+if run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NAMESPACE=other INPUT_NAMESPACE=acme; then bad "answer for another namespace refused"; else ok "answer for another namespace refused"; fi
+check "nothing exported for another namespace" "[ ! -s '$job/env' ] && [ ! -s '$job/docker.log' ]"
+new_job ns-bad
+if run_login "${ids[@]}" FAKE_EXCHANGE=grant INPUT_NAMESPACE='Acme/x'; then bad "malformed namespace refused"; else ok "malformed namespace refused"; fi
+check "no call for a malformed namespace" "[ ! -s '$job/curl.log' ]"
+
 # 5. Opt-outs.
 new_job optout
 run_login "${ids[@]}" FAKE_EXCHANGE=grant INPUT_DOCKER=false INPUT_PYTHON=false INPUT_NPM=false || true
@@ -120,6 +135,10 @@ check "helper get returns the namespace and token" "[ \"\$(jq -r .Username <<<'$
 printf 'registry.orkestia.dev' | helper "${ids[@]}" FAKE_EXCHANGE=deny "$root/docker-credential-orkestia" get >/dev/null 2>&1 || true
 check "helper reuses its token within the job" "[ \"\$(grep -c token-exchange '$job/curl.log')\" = 1 ]"
 check "helper cache is private" "[ \"\$(stat -c %a '$job/temp/orkestia-registry-login' 2>/dev/null || stat -f %Lp '$job/temp/orkestia-registry-login')\" = 700 ]"
+new_job helper-ns
+out=$(printf 'registry.orkestia.dev' | helper "${ids[@]}" FAKE_EXCHANGE=grant ORKESTIA_REGISTRY_NAMESPACE=acme "$root/docker-credential-orkestia" get) || out=""
+check "helper sends the namespace" "grep -q 'namespace=acme' '$job/curl.log' && [ \"\$(jq -r .Username <<<'$out')\" = acme ]"
+if printf 'registry.orkestia.dev' | helper "${ids[@]}" FAKE_EXCHANGE=grant ORKESTIA_REGISTRY_NAMESPACE=beta "$root/docker-credential-orkestia" get >/dev/null 2>&1; then bad "helper cache never answers for another namespace"; else ok "helper cache never answers for another namespace"; fi
 new_job helper-other
 if out=$(printf 'ghcr.io' | helper "${ids[@]}" FAKE_EXCHANGE=grant "$root/docker-credential-orkestia" get); then bad "other registry not served"; else ok "other registry not served"; fi
 check "not-found text for other registries" "[ '$out' = 'credentials not found in native keychain' ] && [ ! -s '$job/curl.log' ]"
