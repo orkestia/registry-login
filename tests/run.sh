@@ -17,7 +17,7 @@ case "$*" in
     echo '{"value":"github-oidc-jwt"}' ;;
   *token-exchange*)
     case "$FAKE_EXCHANGE" in
-      grant) printf '{"access_token":"orkestia.secret.token","scope":"%s","namespace":"%s","token_type":"Bearer","expires_in":3600}' "${FAKE_SCOPE:-push}" "${FAKE_NAMESPACE:-acme}" ;;
+      grant) printf '{"access_token":"orkestia.secret.token","scope":"%s","namespace":"%s","token_type":"Bearer","expires_in":3600%s}' "${FAKE_SCOPE:-push}" "${FAKE_NAMESPACE:-acme}" "${FAKE_NPM_SCOPES:+,\"npm_scopes\":$FAKE_NPM_SCOPES}" ;;
       deny) echo '{"error":"access_denied","error_description":"no trust rule admits this job"}' ;;
       bad-ns) echo '{"access_token":"a.b.c","scope":"pull","namespace":"../x"}' ;;
       bad-token) printf '{"access_token":"a.b.c\\nEVIL=1","scope":"pull","namespace":"acme"}' ;;
@@ -77,6 +77,42 @@ user="$job/temp/setup-node.npmrc"; : >"$user"
 run_login "${ids[@]}" FAKE_EXCHANGE=grant NPM_CONFIG_USERCONFIG="$user" || true
 run_login "${ids[@]}" FAKE_EXCHANGE=grant NPM_CONFIG_USERCONFIG="$user" || true
 check "setup-node npmrc reused, no duplicates" "[ \"\$(grep -c '^@acme:registry=' '$user')\" = 1 ] && ! grep -q NPM_CONFIG_USERCONFIG '$job/env'"
+
+# 2b. Extra npm scopes from the response's npm_scopes.
+new_job noscopes
+run_login "${ids[@]}" FAKE_EXCHANGE=grant || true
+npmrc="$job/temp/orkestia-registry-login/npmrc"
+check "no npm_scopes: only the namespace scope" "[ \"\$(grep -c ':registry=' '$npmrc')\" = 1 ] && [ \"\$(grep -c ':_authToken=' '$npmrc')\" = 1 ] && [ \"\$(grep -c '^npm: ' '$job/stdout')\" = 1 ]"
+check "no npm_scopes: empty npm-scopes output" "grep -qx 'npm-scopes=' '$job/out'"
+check "no npm_scopes: no warning" "! grep -q '::warning::' '$job/stdout'"
+new_job emptyscopes
+run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='[]' || true
+check "empty npm_scopes: empty output, one scope" "grep -qx 'npm-scopes=' '$job/out' && [ \"\$(grep -c ':registry=' '$job/temp/orkestia-registry-login/npmrc')\" = 1 ]"
+
+new_job scopes
+if run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='["ltinteg","orkestia"]'; then ok "login with npm scopes succeeds"; else bad "login with npm scopes succeeds: $(cat "$job/stderr")"; fi
+npmrc="$job/temp/orkestia-registry-login/npmrc"
+check "both scopes mapped" "grep -qx '@ltinteg:registry=https://packages.orkestia.dev/ltinteg/npm/' '$npmrc' && grep -qx '@orkestia:registry=https://packages.orkestia.dev/orkestia/npm/' '$npmrc' && grep -qx '@acme:registry=https://packages.orkestia.dev/acme/npm/' '$npmrc'"
+check "scope tokens reference the env, not the token" "grep -qxF '//packages.orkestia.dev/ltinteg/npm/:_authToken=\${ORKESTIA_TOKEN}' '$npmrc' && grep -qxF '//packages.orkestia.dev/orkestia/npm/:_authToken=\${ORKESTIA_TOKEN}' '$npmrc' && ! grep -q orkestia.secret.token '$npmrc'"
+check "npm-scopes output" "grep -qx 'npm-scopes=ltinteg,orkestia' '$job/out'"
+check "one npm line per scope" "grep -qx 'npm: @ltinteg packages resolve from https://packages.orkestia.dev/ltinteg/npm/' '$job/stdout' && grep -qx 'npm: @orkestia packages resolve from https://packages.orkestia.dev/orkestia/npm/' '$job/stdout'"
+
+new_job badscopes
+run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='["ok-scope","Bad_Scope","../x","a\nb","acme","ok-scope",7,""]' || true
+npmrc="$job/temp/orkestia-registry-login/npmrc"
+check "invalid scopes skipped with a warning" "[ \"\$(grep -c '::warning::skipped npm scope' '$job/stdout')\" = 5 ] && ! grep -qi 'bad_scope' '$npmrc' && ! grep -q '\\.\\./x' '$npmrc' && ! grep -qx '@a:registry=.*' '$npmrc' && ! grep -qx '@b:registry=.*' '$npmrc'"
+check "valid scope kept once, namespace not repeated" "grep -qx 'npm-scopes=ok-scope' '$job/out' && [ \"\$(grep -c '^@ok-scope:registry=' '$npmrc')\" = 1 ] && [ \"\$(grep -c '^@acme:registry=' '$npmrc')\" = 1 ]"
+new_job notalist
+if run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='"ltinteg"'; then ok "npm_scopes not a list still logs in"; else bad "npm_scopes not a list still logs in"; fi
+check "npm_scopes not a list warns, adds nothing" "grep -q '::warning::npm_scopes' '$job/stdout' && grep -qx 'npm-scopes=' '$job/out' && ! grep -q ltinteg '$job/temp/orkestia-registry-login/npmrc'"
+
+new_job scopes-twice
+user="$job/temp/setup-node.npmrc"
+printf '@ltinteg:registry=https://stale.example/\n//packages.orkestia.dev/ltinteg/npm/:_authToken=old\n' >"$user"
+run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='["ltinteg","orkestia"]' NPM_CONFIG_USERCONFIG="$user" || true
+run_login "${ids[@]}" FAKE_EXCHANGE=grant FAKE_NPM_SCOPES='["ltinteg","orkestia"]' NPM_CONFIG_USERCONFIG="$user" || true
+check "re-running does not duplicate scope lines" "[ \"\$(grep -c '^@ltinteg:registry=' '$user')\" = 1 ] && [ \"\$(grep -c '^@orkestia:registry=' '$user')\" = 1 ] && [ \"\$(grep -c '^//packages.orkestia.dev/ltinteg/npm/:_authToken=' '$user')\" = 1 ] && [ \"\$(grep -c '^@acme:registry=' '$user')\" = 1 ]"
+check "stale scope lines replaced" "! grep -q stale.example '$user' && ! grep -q '_authToken=old' '$user'"
 
 # 3. Explicit scope is sent; a bad scope is refused before any call.
 new_job scope
