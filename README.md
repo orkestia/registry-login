@@ -32,7 +32,7 @@ The repository must belong to the GitHub organization connected to your Orkestia
 | Docker / buildx | `docker login registry.orkestia.dev` is done, with your namespace as the username |
 | pip, uv | Requests to `packages.orkestia.dev` are authenticated for this job. Point them at your index: `pip install --extra-index-url "${{ steps.orkestia.outputs.pip-index-url }}" my-package` |
 | twine, uv publish | Use the outputs: `twine upload --repository-url "${{ steps.orkestia.outputs.pip-upload-url }}" -u "$ORKESTIA_NAMESPACE" -p "$ORKESTIA_TOKEN" dist/*` |
-| npm | Packages in the `@<namespace>` scope resolve from and publish to your namespace. Other packages still come from the public registry |
+| npm | Packages in the `@<namespace>` scope, and in any [extra npm scope](#extra-npm-scopes) your organization owns, resolve from and publish to the registry. Other packages still come from the public registry |
 
 The credential is also exported to later steps as `ORKESTIA_TOKEN`, with the username in `ORKESTIA_NAMESPACE`. Nothing is written to your home directory except the Docker login. The pip and npm settings live in the job's temporary directory, which the runner empties after the job.
 
@@ -66,7 +66,7 @@ An organization admin can replace these defaults with your own rules (by reposit
 | `scope` | empty | `pull`, `push`, or empty for the widest access the job is allowed |
 | `docker` | `true` | Run `docker login` when Docker is installed |
 | `python` | `true` | Authenticate pip and uv to the package index for this job |
-| `npm` | `true` | Map the `@<namespace>` scope to your npm registry for this job |
+| `npm` | `true` | Map the `@<namespace>` scope, and any extra npm scopes, to your npm registry for this job |
 | `exchange-url` | Orkestia's | Leave the default |
 
 ## Outputs
@@ -79,6 +79,11 @@ An organization admin can replace these defaults with your own rules (by reposit
 | `pip-index-url` | `https://packages.orkestia.dev/acme/simple/` |
 | `pip-upload-url` | `https://packages.orkestia.dev/acme/` |
 | `npm-registry` | `https://packages.orkestia.dev/acme/npm/` |
+| `npm-scopes` | `acme-ui,acme-sdk` (the [extra npm scopes](#extra-npm-scopes), comma-separated; empty when none) |
+
+## Extra npm scopes
+
+Besides `@<namespace>`, your organization may own more npm scopes, for example `@acme-ui` and `@acme-sdk` beside the `acme` namespace. These scopes are claimed for your organization in Orkestia; nothing changes in the workflow. The step maps each of them to `https://packages.orkestia.dev/<scope>/npm/` with the same one-hour credential, prints one `npm: @<scope> packages resolve from ...` line per scope, and lists them in the `npm-scopes` output.
 
 ## Jobs longer than an hour
 
