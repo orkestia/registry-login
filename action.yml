@@ -31,7 +31,9 @@ inputs:
     required: false
     default: "true"
   npm:
-    description: Point the namespace's npm scope at the registry (user npmrc for this job only).
+    description: >-
+      Point the namespace's npm scope, and any extra npm scopes the organization
+      owns, at the registry (user npmrc for this job only).
     required: false
     default: "true"
   exchange-url:
@@ -58,6 +60,12 @@ outputs:
   npm-registry:
     description: The namespace's npm registry URL.
     value: ${{ steps.login.outputs.npm-registry }}
+  npm-scopes:
+    description: >-
+      Extra npm scopes the organization owns beside its namespace, comma-separated
+      without the @ (for example "ltinteg,orkestia"); empty when there are none.
+      Each resolves from https://packages.orkestia.dev/<scope>/npm/ with the same token.
+    value: ${{ steps.login.outputs.npm-scopes }}
 
 runs:
   using: composite

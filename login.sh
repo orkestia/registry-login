@@ -37,6 +37,27 @@ pip_index="https://$ORKESTIA_PACKAGES_HOST/$namespace/simple/"
 pip_upload="https://$ORKESTIA_PACKAGES_HOST/$namespace/"
 npm_registry="https://$ORKESTIA_PACKAGES_HOST/$namespace/npm/"
 
+# Extra npm scopes the organization owns beside its namespace (optional field; older
+# servers omit it). Each element is read JSON-encoded, one per line, so a value holding
+# a newline or a quote can never pass as a scope.
+npm_scopes=()
+if ! elements=$(jq -c '.npm_scopes // [] | if type == "array" then .[] else error("not an array") end' <<<"$resp" 2>/dev/null); then
+  echo "::warning::npm_scopes in the login response is not a list; no extra npm scopes set up"
+  elements=""
+fi
+while IFS= read -r element; do
+  [ -n "$element" ] || continue
+  if [[ ! "$element" =~ ^\"[a-z0-9][a-z0-9-]{0,40}\"$ ]]; then
+    echo "::warning::skipped npm scope ${element:0:60}: not a valid scope name"
+    continue
+  fi
+  s="${element:1:${#element}-2}"
+  [ "$s" = "$namespace" ] && continue
+  case " ${npm_scopes[*]-} " in *" $s "*) continue ;; esac
+  npm_scopes+=("$s")
+done <<<"$elements"
+npm_scopes_csv=$(IFS=,; echo "${npm_scopes[*]-}")
+
 {
   echo "ORKESTIA_TOKEN=$token"
   echo "ORKESTIA_NAMESPACE=$namespace"
@@ -51,6 +72,7 @@ npm_registry="https://$ORKESTIA_PACKAGES_HOST/$namespace/npm/"
   echo "pip-index-url=$pip_index"
   echo "pip-upload-url=$pip_upload"
   echo "npm-registry=$npm_registry"
+  echo "npm-scopes=$npm_scopes_csv"
 } >>"$GITHUB_OUTPUT"
 
 work="${RUNNER_TEMP:?RUNNER_TEMP is not set}/orkestia-registry-login"
@@ -88,17 +110,24 @@ if [ "${INPUT_NPM:-true}" = "true" ]; then
     if [ -f "$HOME/.npmrc" ]; then cp "$HOME/.npmrc" "$npmrc"; else : >"$npmrc"; fi
     echo "NPM_CONFIG_USERCONFIG=$npmrc" >>"$GITHUB_ENV"
   fi
-  host_path="//$ORKESTIA_PACKAGES_HOST/$namespace/npm/"
+  # The namespace's own scope first, then the extra scopes; all use the same token.
+  stale=()
+  for s in "$namespace" ${npm_scopes[@]+"${npm_scopes[@]}"}; do
+    stale+=(-e "^@$s:registry=" -e "^//$ORKESTIA_PACKAGES_HOST/$s/npm/:_authToken=")
+  done
   if [ -f "$npmrc" ]; then
     tmp=$(mktemp "$work/npmrc.XXXXXX")
-    grep -v -e "^@$namespace:registry=" -e "^$host_path:_authToken=" "$npmrc" >"$tmp" || true
+    grep -v "${stale[@]}" "$npmrc" >"$tmp" || true
     cat "$tmp" >"$npmrc"
     rm -f "$tmp"
   fi
-  # The token is read from the environment when npm runs; it is not written to the file.
-  # shellcheck disable=SC2016
-  printf '@%s:registry=%s\n%s:_authToken=${ORKESTIA_TOKEN}\n' "$namespace" "$npm_registry" "$host_path" >>"$npmrc"
-  echo "npm: @$namespace packages resolve from $npm_registry"
+  for s in "$namespace" ${npm_scopes[@]+"${npm_scopes[@]}"}; do
+    url="https://$ORKESTIA_PACKAGES_HOST/$s/npm/"
+    # The token is read from the environment when npm runs; it is not written to the file.
+    # shellcheck disable=SC2016
+    printf '@%s:registry=%s\n//%s/%s/npm/:_authToken=${ORKESTIA_TOKEN}\n' "$s" "$url" "$ORKESTIA_PACKAGES_HOST" "$s" >>"$npmrc"
+    echo "npm: @$s packages resolve from $url"
+  done
 fi
 
 echo "Orkestia registry: namespace '$namespace', access '$granted', valid for 1 hour."
